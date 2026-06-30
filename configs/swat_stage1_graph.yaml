@@ -1,0 +1,19 @@
+nodes:
+  - LIT101
+  - FIT101
+  - MV101
+  - P101
+  - P102
+
+edges:
+  - source: MV101
+    target: FIT101
+  - source: P101
+    target: FIT101
+  - source: P102
+    target: FIT101
+  - source: FIT101
+    target: LIT101
+  - source: MV101
+    target: LIT101
+

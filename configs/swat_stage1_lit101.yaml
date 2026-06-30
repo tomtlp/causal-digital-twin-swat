@@ -1,0 +1,272 @@
+# SWaT Stage 1 / LIT101 因果数字孪生实验配置
+# 当前目标：先复现 LIT101 attack #3 的检测、验证和根因定位闭环。
+
+experiment:
+  # 实验名称，只用于报告说明，不参与路径拼接。
+  name: swat_stage1_lit101
+  # 随机种子，影响随机森林、合成数据和部分图布局。
+  random_seed: 42
+
+data:
+  # 原始数据目录。如果 normal_file / attack_file 为空，会从该目录自动发现文件。
+  raw_path: data/raw/swat
+  # 预处理 CSV 输出目录。
+  processed_path: data/processed
+
+  # 正常运行数据，用于学习正常工况机制。
+  normal_file: data/raw/swat/SWaT_Dataset_Normal_v1.xlsx
+  # 攻击数据，用于检测、验证和根因定位。
+  attack_file: data/raw/swat/SWaT_Dataset_Attack_v0.xlsx
+  # 找不到真实 SWaT 数据时，是否自动退回合成数据，便于 smoke test。
+  use_synthetic_if_missing: true
+
+  # SWaT 表中的时间戳列和标签列；代码会自动处理原始列名前后的空格。
+  timestamp_column: Timestamp
+  label_column: Normal/Attack
+
+  # normal 数据按时间顺序切分：前 70% 训练，后 30% 校准残差阈值。
+  train_fraction: 0.7
+  # 全局调试采样上限；通常留空。
+  sample_limit:
+  # 读取 normal Excel 的行数上限。真实文件较大，先限制行数便于迭代。
+  normal_sample_limit: 50000
+  # 读取 attack Excel 的行数上限。当前 LIT101 attack #3 位于前 12000 行内。
+  attack_sample_limit: 12000
+
+attack_window:
+  # 攻击清单，用于按 Attack # 定位真实攻击窗口。
+  list_path: data/raw/swat/List_of_attacks_Final.xlsx
+  # Attack #3 是 LIT101 传感器篡改场景。
+  focus_attack_ids:
+    - 3
+  # 攻击开始前保留的秒数，用作攻击前背景和 warmup。
+  padding_before_seconds: 300
+  # 攻击结束后保留的秒数，用于观察系统恢复。
+  padding_after_seconds: 300
+
+synthetic:
+  # 合成数据只用于缺少真实 SWaT 文件时的快速验证。
+  n_normal: 4000
+  n_attack: 2200
+  attack_start: 900
+  attack_end: 1250
+  # 合成攻击中给 LIT101 注入的最大偏移量。
+  attack_bias: 160.0
+
+# LIT101 baseline 的预测目标。
+target: LIT101
+
+variables:
+  # Stage 1 当前建模的传感器。
+  sensors:
+    - LIT101
+    - FIT101
+  # Stage 1 当前建模的执行器。
+  actuators:
+    - MV101
+    - P101
+    - P102
+
+graph:
+  # 手工专家图；既是 baseline 图，也是学习图结构验证的参考图。
+  path: configs/swat_stage1_graph.yaml
+
+graph_discovery:
+  # 因果图学习方法：
+  # local_pc    = TDMI 候选筛选 + 局部 PC 条件独立检验，当前推荐。
+  # tdmi        = 轻量滞后相关 / TDMI 风格 baseline。
+  # tigramite   = Tigramite PCMCI 时间序列因果发现。
+  # causallearn = causal-learn PC，先滞后展开后再学习。
+  method: local_pc
+  # Phase I 单独使用的 normal 数据行数上限，可以比 baseline 训练用更多数据。
+  sample_limit: 150000
+  # 最大滞后阶数；max_lag=5 表示尝试 X(t-1)...X(t-5) -> Y(t)。
+  max_lag: 5
+  # 候选边最低分数，过低的候选父节点会被过滤。
+  min_score: 0.08
+  # 每个目标变量最多保留多少个候选父节点，避免图过密。
+  top_k_parents: 3
+  # 条件独立检验显著性水平，主要给 tigramite / causal-learn 使用。
+  alpha: 0.05
+  # Local PC 每次条件独立检验最多放多少个其他候选父节点进入条件集。
+  max_condition_set: 2
+  # Local PC 是否把目标变量自身滞后项放入条件集，用来控制强自相关。
+  condition_on_target_lags: true
+  # 学习图导出位置。
+  output_path: outputs/reports/stage1_learned_graph.yaml
+  # 图结构指标的专家参考图。
+  compare_with: configs/swat_stage1_graph.yaml
+  # 是否应用物理和控制逻辑约束。建议保持 true，避免学出反物理方向。
+  use_domain_constraints: true
+  # 必须保留的专家边。
+  required_edges:
+    - source: FIT101
+      target: LIT101
+    - source: MV101
+      target: FIT101
+    - source: P101
+      target: FIT101
+    - source: P102
+      target: FIT101
+    - source: MV101
+      target: LIT101
+  # 允许出现的物理方向；若配置该列表，其他方向会被过滤。
+  allowed_edges:
+    - source: MV101
+      target: FIT101
+    - source: P101
+      target: FIT101
+    - source: P102
+      target: FIT101
+    - source: FIT101
+      target: LIT101
+    - source: MV101
+      target: LIT101
+    - source: P101
+      target: LIT101
+    - source: P102
+      target: LIT101
+  # 禁止出现的方向，例如传感器读数不应反向控制执行器。
+  forbidden_edges:
+    - source: LIT101
+      target: FIT101
+    - source: LIT101
+      target: MV101
+    - source: LIT101
+      target: P101
+    - source: LIT101
+      target: P102
+    - source: FIT101
+      target: MV101
+    - source: FIT101
+      target: P101
+    - source: FIT101
+      target: P102
+
+model:
+  # LIT101 baseline 数字孪生模型类型。
+  type: random_forest
+  # 输入滞后窗口长度；10 表示使用当前到过去 9 步的输入。
+  input_window: 10
+  # 预测步长；1 表示预测下一时刻 LIT101。
+  prediction_horizon: 1
+  target: LIT101
+  # 是否把 LIT101 自身历史作为输入；传感器攻击场景下默认关闭。
+  include_target_history: false
+  random_forest:
+    # 树数量，越大越稳定但越慢。
+    n_estimators: 160
+    # 单棵树最大深度，用于限制过拟合。
+    max_depth: 18
+    # 叶子节点最少样本数，增大可提高平滑性。
+    min_samples_leaf: 2
+
+detection:
+  # residual 类型；当前 baseline 使用绝对残差。
+  residual: absolute
+  # 阈值估计方法：quantile / mad / std。
+  threshold_method: quantile
+  # quantile=0.995 表示用正常残差 99.5% 分位数作为阈值。
+  quantile: 0.995
+  # 阈值缩放系数；>1 更保守，<1 更敏感。
+  threshold_scale: 1.0
+  # 攻击窗口开始前多少个点用于本地 warmup 阈值校准。
+  warmup_calibration_points: 300
+  # warmup 阈值策略：min 更敏感，max 更保守，local 只用本地阈值。
+  warmup_threshold_mode: min
+  # 连续异常点至少达到多少个才合并为事件。
+  min_event_length: 5
+
+root_cause:
+  # 当前实现的根因定位方法：机制残差 + 数值漂移 + 目标先验。
+  method: causal_residual
+  # 局部机制模型类型，用于根因评分中的机制残差。
+  mechanism_model: ridge
+  # 根因机制模型使用的滞后窗口。
+  input_window: 5
+  # 机制残差权重，越大越强调“机制是否被破坏”。
+  mechanism_score_weight: 1.5
+  # 数值分布漂移权重，越大越强调攻击窗口和正常基线的均值/中位数差异。
+  value_shift_score_weight: 0.35
+  # 对没有父节点机制的源变量，使用数值漂移作为辅助分数。
+  source_value_weight: 0.35
+  # 对检测目标 LIT101 的先验加权，突出传感器攻击目标。
+  target_prior_weight: 1.25
+  # 输出前 k 个候选根因。
+  top_k: 5
+  candidates:
+    - MV101
+    - P101
+    - P102
+    - FIT101
+    - LIT101
+
+scm:
+  # Phase II 默认使用 Phase I 输出的 constrained learned graph。
+  # 如果该文件不存在，脚本会退回 graph.path 指定的手工图。
+  graph_path: outputs/reports/stage1_learned_graph.yaml
+  # Phase II 单独使用的 normal 数据行数上限。
+  sample_limit: 100000
+  # SCM 中每个节点局部机制使用的滞后窗口。
+  input_window: 5
+  # 连续传感器节点使用的回归模型。
+  continuous_model: random_forest
+  # 离散执行器节点使用的分类模型。
+  actuator_model: logistic
+
+validation:
+  # Phase III 使用的 normal 数据行数上限。30000 是日常迭代可接受的速度。
+  # 需要更充分验证时可命令行覆盖：--rows 50000 或更大。
+  sample_limit: 30000
+  # Phase III 使用的图；默认沿用 Phase I constrained learned graph。
+  graph_path: outputs/reports/stage1_learned_graph.yaml
+  # 图结构验证时使用的专家参考图。
+  reference_graph_path: configs/swat_stage1_graph.yaml
+  # 时间序列交叉验证折数。
+  n_splits: 3
+  # 每个 fold 的最小训练样本数。
+  min_train_size: 20000
+  # 是否把 attack_window 中的攻击片段作为自然实验验证。
+  natural_experiment: true
+  # MCAI 聚合方式；max 表示任一机制明显异常即可抬高总分。
+  mcai_aggregate: max
+
+monitoring:
+  # Phase IV 默认使用 Phase II 保存的 SCM 模型，不再每次临时重训。
+  model_path: outputs/models/stage1_scm.joblib
+  # Phase IV 用于阈值校准的 normal 数据行数上限；留空则使用当前加载到的 normal 数据。
+  sample_limit: 30000
+  # MCAI 聚合方式；topology 对应论文 Eq.(20)，按因果图 ancestors/descendants 加权。
+  mcai_aggregate: topology
+  # 是否启用论文 Eq.(31) 风格的多尺度检测。
+  multi_scale: true
+  # 多尺度时间窗口。论文使用 tau={5,10,20}。
+  windows:
+    - 5
+    - 10
+    - 20
+  # 多尺度投票权重。这里保留论文给出的 0.5/0.3/0.2。
+  window_weights:
+    - 0.5
+    - 0.3
+    - 0.2
+  # 至少多少个尺度同时报警才输出最终异常。
+  min_votes: 2
+  # 窗口内 MCAI 的累计方式；mean 更稳，sum 对长窗口更敏感。
+  rolling_mode: mean
+  # MCAI(t) 在线监控阈值估计方法。
+  threshold_method: quantile
+  # MCAI(t) 正常分布阈值分位数。
+  quantile: 0.995
+  # 连续异常点最小长度。
+  min_event_length: 5
+
+outputs:
+  # 模型文件输出目录。
+  model_dir: outputs/models
+  # 图表输出目录。
+  figure_dir: outputs/figures
+  # CSV 和文本报告输出目录。
+  report_dir: outputs/reports
+  # 日志输出目录，当前预留。
+  log_dir: outputs/logs
